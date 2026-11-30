@@ -154,31 +154,53 @@ class Site:
     lon: float
     mw: float          # 계획 총 전력 (gross)
     stage: str         # 가동 | 건설 | 개발
+    market: str        # 전력을 어떻게 사는가 — 규제 요금 | 도매 연동
     note: str = ""
 
 
 SITES = [
-    Site("Canal Flats", "북미", 50.15, -115.85, 30, "가동",
+    Site("Canal Flats", "북미", 50.15, -115.85, 30, "가동", "규제 요금",
          "최초 사이트. BC Hydro 수력"),
-    Site("Prince George", "북미", 53.92, -122.75, 50, "가동",
+    Site("Prince George", "북미", 53.92, -122.75, 50, "가동", "규제 요금",
          "AI 클라우드 GPU 가동"),
-    Site("Mackenzie", "북미", 55.34, -123.09, 80, "가동",
+    Site("Mackenzie", "북미", 55.34, -123.09, 80, "가동", "규제 요금",
          "공랭 개조 + 액랭 신규 착공"),
-    Site("Childress", "북미", 34.43, -100.20, 750, "가동",
+    Site("Childress", "북미", 34.43, -100.20, 750, "가동", "도매 연동",
          "Horizon 1 Microsoft 인도 완료, Horizon 2~4 건설 후반"),
-    Site("Sweetwater 1", "북미", 32.47, -100.41, 1400, "건설",
+    Site("Sweetwater 1", "북미", 32.47, -100.41, 1400, "건설", "도매 연동",
          "액랭 건설 진행"),
-    Site("Sweetwater 2", "북미", 32.30, -100.70, 600, "개발"),
-    Site("Kiowa", "북미", 34.72, -95.90, 1600, "개발",
+    Site("Sweetwater 2", "북미", 32.30, -100.70, 600, "개발", "도매 연동"),
+    Site("Kiowa", "북미", 34.72, -95.90, 1600, "개발", "규제 요금",
          "최대 부지. 오클라호마"),
-    Site("Badajoz", "유럽", 38.88, -6.97, 300, "개발",
+    Site("Badajoz", "유럽", 38.88, -6.97, 300, "개발", "도매 연동",
          "300MW 토목 인허가"),
-    Site("Bundey", "오세아니아", -33.95, 139.45, 800, "개발",
+    Site("Bundey", "오세아니아", -33.95, 139.45, 800, "개발", "도매 연동",
          "애들레이드 북동 약 125km. 2028년 전력 투입 목표"),
 ]
 SITES_SRC = "10K-FY26 Item 2 (용량) · PR-Q1FY27 (단계)"
 
 STAGE_ORDER = ["가동", "건설", "개발"]
+
+# 전력을 사는 방식. 10-K가 지역별로 나눠 적은 그대로다.
+#   규제 요금   BC Hydro(브리티시컬럼비아), Public Service Company of Oklahoma.
+#               규제 시장이라 요금제로 산다
+#   도매 연동   ERCOT(텍사스)는 경쟁 도매시장이고 회사는 "도매 가격에 연동된
+#               시장 기반 계약"으로 산다. 스페인·호주도 도매시장이다
+MARKET_ORDER = ["규제 요금", "도매 연동"]
+MARKET_SRC = "10K-FY26 Item 1 (전력 조달)"
+
+# 텍사스 SB 6 — 단일 사이트 75MW 초과 부하에 송전 접속비용 분담, 중복 접속 신청
+# 공개, 그리드 비상시 백업발전 또는 부하차단 능력 유지를 요구한다. 2025-12-31
+# 이후 접속 시설은 ERCOT 지시에 따른 부하 차단용 원격 차단 장비를 달아야 한다.
+SB6_THRESHOLD_MW = 75
+SB6_SRC = "10K-FY26"
+
+
+def capacity_by_market() -> dict[str, float]:
+    out = {k: 0.0 for k in MARKET_ORDER}
+    for s in SITES:
+        out[s.market] += s.mw
+    return out
 
 
 def capacity_by_stage() -> dict[str, float]:
