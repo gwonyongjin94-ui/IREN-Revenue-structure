@@ -236,6 +236,20 @@ class Table:
                 return vals[col]
         return None
 
+    def search(self, pattern: str, col: int) -> float | None:
+        """라벨을 정규식으로 찾는다. 공시마다 줄 이름이 바뀌는 항목에 쓴다.
+
+        같은 라벨이 두 번 나오는 표가 있다. FY2026 10-K 현금흐름표에는
+        'Proceeds from committed equity facility and issuance of Ordinary
+        shares' 가 두 줄인데, 하나는 FY2024 에서 끝난 소액 설비($51M)이고
+        다른 하나가 실제 ATM($4,743M)이다. 라벨로는 가를 수 없으므로 금액이
+        큰 쪽을 택한다 — 합치면 FY2024 가 이중계상된다.
+        """
+        rx = re.compile(pattern, re.I)
+        hits = [vals[col] for _, lab, vals in self.rows
+                if rx.search(lab) and col < len(vals) and vals[col] is not None]
+        return max(hits, key=abs) if hits else None
+
     def value(self, label: str, col: int, context: str = "") -> float | None:
         want_label, want_ctx = label.lower(), context.lower()
         for ctx, lab, vals in self.rows:
@@ -399,6 +413,59 @@ def rfile(acc: str, pattern: str, refresh: bool = False,
 
 
 # --------------------------------------------------------------- 분기 매출
+
+def _cashflow_cumulative(pattern: str, refresh: bool = False
+                         ) -> dict[tuple[int, int], float]:
+    """(회계연도, 누적 개월) → 금액. 현금흐름표는 분기가 아니라 누적으로 나온다."""
+    out: dict[tuple[int, int], float] = {}
+    for f in filings(refresh):
+        try:
+            t = rfile(f["acc"], r"Statements of Cash Flows", refresh)
+        except Exception:
+            continue
+        offset = 0
+        for name, dates in t.groups:
+            months = {"3": 3, "6": 6, "9": 9, "12": 12}.get(name.split()[0])
+            if months is None:
+                offset += len(dates)
+                continue
+            for i, d in enumerate(dates):
+                value = t.search(pattern, offset + i)
+                if value is not None:
+                    # 같은 (연도, 개월)을 여러 공시가 들고 있다. 그 기간이 당기인
+                    # 공시를 우선한다 — 반올림 단위가 바뀐 해가 있어서다.
+                    key = (fiscal_quarter(d)[0], months)
+                    if key not in out or d == f["period"]:
+                        out[key] = value
+            offset += len(dates)
+    return out
+
+
+def cashflow_annual(pattern: str, refresh: bool = False) -> dict[int, float]:
+    """회계연도 → 금액. 분기 합을 맞춰 볼 통제 합계로 쓴다."""
+    return {fy: v for (fy, m), v in sorted(_cashflow_cumulative(pattern, refresh).items())
+            if m == 12}
+
+
+def cashflow_quarterly(pattern: str, refresh: bool = False,
+                       since_fy: int | None = None) -> dict[Quarter, float]:
+    """분기별 금액. 누적을 받아 차분하고, 4분기는 연간에서 1~3분기를 뺀다.
+
+    1분기만 그대로 쓰고 2·3분기는 6·9개월 누적에서 앞 분기를 뺀다. 4분기는
+    분기로 공시되는 법이 없으므로 10-K의 12개월에서 9개월을 뺀다. 앞 누적이
+    없으면 그 분기는 만들지 않는다 — 비어 있는 게 틀린 것보다 낫다.
+    """
+    cumulative = _cashflow_cumulative(pattern, refresh)
+    out: dict[Quarter, float] = {}
+    for (fy, months), value in cumulative.items():
+        if since_fy is not None and fy < since_fy:
+            continue
+        if months > 3 and (fy, months - 3) not in cumulative:
+            continue
+        prior = cumulative.get((fy, months - 3), 0.0) if months > 3 else 0.0
+        out[(fy, months // 3)] = value - prior
+    return dict(sorted(out.items()))
+
 
 def fiscal_quarter(period_end: date) -> Quarter:
     """기간말 → (회계연도, 분기). IREN은 6월 결산이다."""
