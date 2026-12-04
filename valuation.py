@@ -9,17 +9,23 @@
 그래서 계산을 이렇게 둔다.
 
   EBITDA      = 달성 ARR x 매출총이익률 − 현금 영업비용
-  순차입(완공) = 현재 순차입 + 남은 CAPEX − 고객 선급금 − 증자
+  순차입(완공) = 현재 순차입 + 남은 CAPEX − 고객 선급금 − 증자 − 전환된 원금
   자기자본     = EBITDA x 배수 − 순차입(완공)
-  주당가치     = 자기자본 / (현재 주식수 + 증자 주식수 + 베스팅)
+  주당가치     = 자기자본 / (현재 주식수 + 증자 + 베스팅 + 전환 순희석)
 
 배수·마진·조달 구성이 가정이고, 나머지는 공시 숫자다. 가정이 결과를 지배하므로
 단일 적정주가를 내지 않고 시나리오 범위를 낸다.
 
-전환사채는 부채로 둔다. 원금 $6.7B 에 희석 주식수 1.27억주를 맞추면 평균
-전환가가 나오는데, 현재 주가는 그보다 한참 아래다. 주가가 거기까지 오르면
-그때는 주식이 되므로, 상단 시나리오에서는 희석을 같이 반영해야 한다.
-그 지점을 차트에 표시한다.
+전환사채는 부채로 두되 **시리즈별로** 다룬다. 원금 $6.7B 을 희석 주식수
+1.27억주로 나누면 평균 전환가 $53 이 나오지만, 그 평균을 쓰면 "전부 전환"
+아니면 "전부 부채" 두 결말만 남는다. 실제 전환가는 $13.64 부터 $85.63 까지
+흩어져 있고, 주가가 오르면 낮은 것부터 차례로 들어온다. 그래서 각 시나리오의
+주당가치에서 어느 시리즈까지 전환되는지를 따로 푼다 — converts.py 가 그
+구조를 그린다.
+
+전환될 때는 그 시리즈에 붙은 캡드콜이 희석을 일부 되돌린다. 순액결제라
+상계되는 주식은 명목이 아니라 내가격 폭만큼이고, 상한을 넘으면 더 늘지
+않는다. 2026-11-24 AGM 승인으로 현금 대신 주식으로 받을 수 있게 됐다.
 
 위    시나리오별 주당가치 vs 현재 주가
 아래  달성 ARR x 배수 평면 — 현재 주가가 함의하는 조합
@@ -126,11 +132,48 @@ class Result:
     per_share: float
     converts_dilute: bool
     floor_bound: bool = False   # 기업가치가 EBITDA가 아니라 자산 하한으로 정해졌나
+    converted: tuple = ()       # 이 시나리오에서 주식이 되는 전환사채 시리즈
+
+
+def solve_conversion(enterprise: float, net_debt: float, base_shares: float,
+                     series=None):
+    """어느 시리즈까지 주식이 되는지 푼다 — 평균 전환가 하나로 자르지 않는다.
+
+    전환 여부는 주당가치에 달려 있고 주당가치는 다시 전환 여부에 달려 있다.
+    다만 전환가가 낮은 시리즈부터 순서대로 들어오므로 가능한 조합은 '아래에서
+    k개'뿐이고, k가 0부터 6까지 일곱 가지밖에 없다. 전부 풀어 보고 자기모순이
+    없는 것 — 들어온 것은 전부 내가격이고 빠진 것은 전부 외가격인 조합 — 을
+    고른다. 여러 개가 성립하면 희석이 큰 쪽을 택한다. 기존 주주에게 보수적이다.
+
+    반환: (전환 시리즈, 주식수, 자기자본, 주당가치)
+    """
+    ordered = sorted(series if series is not None else disc.CONVERTS,
+                     key=lambda c: c.conv_price)
+    candidates = []
+    for k in range(len(ordered) + 1):
+        chosen = ordered[:k]
+        equity = enterprise - (net_debt - sum(c.principal for c in chosen))
+        # 캡드콜 상계 주식수가 주가에 의존하므로 안쪽에서 한 번 더 수렴시킨다
+        shares = base_shares
+        ps = equity / shares if shares else 0.0
+        for _ in range(8):
+            shares = base_shares + sum(disc.net_new_shares(c, ps) for c in chosen)
+            nxt = equity / shares if shares else 0.0
+            if abs(nxt - ps) < 1e-9:
+                ps = nxt
+                break
+            ps = nxt
+        ok = (all(ps > c.conv_price for c in chosen)
+              and all(ps <= c.conv_price for c in ordered[k:]))
+        candidates.append((ok, k, tuple(chosen), shares, equity, ps))
+    valid = [c for c in candidates if c[0]]
+    _, _, chosen, shares, equity, ps = (max(valid, key=lambda c: c[1])
+                                        if valid else candidates[0])
+    return chosen, shares, equity, ps
 
 
 def evaluate(s: Scenario, net_debt_now: float, shares_now: float,
-             price: float, converts: tuple[float, float],
-             assets_now: float = 0.0,
+             price: float, assets_now: float = 0.0,
              recovery: float = ASSET_RECOVERY) -> Result:
     opex = OPEX_AT_TARGET + max(s.arr - disc.ARR_TARGET.value, 0) * OPEX_SLOPE
     ebitda = s.arr * s.margin - opex
@@ -139,9 +182,9 @@ def evaluate(s: Scenario, net_debt_now: float, shares_now: float,
 
     # 증자는 오늘 주가로 한다고 본다. 주가가 낮을수록 같은 금액에 더 많이 희석된다 —
     # 이 되먹임이 자금 부족 상태의 주식이 비싸 보이지 않는 이유다.
-    shares = shares_now + VEST_SHARES + (s.equity_raise / price if price else 0)
+    base_shares = (shares_now + VEST_SHARES
+                   + (s.equity_raise / price if price else 0))
 
-    principal, conv_shares = converts
     # 계속기업 가치와 청산 바닥 중 큰 쪽. 둘 중 무엇이 값을 정했는지 남긴다 —
     # 바닥이 이겼다는 건 "이 시나리오에서는 사업이 아니라 자산이 전부"라는 뜻이고,
     # 그 결론은 회수율 가정 하나에 매달려 있으므로 드러나야 한다.
@@ -149,20 +192,12 @@ def evaluate(s: Scenario, net_debt_now: float, shares_now: float,
     floor = (assets_now + s.capex) * recovery
     enterprise = max(going, floor)
     floor_bound = floor > going
-    equity = enterprise - net_debt
-    per_share = equity / shares if shares else 0.0
 
-    # 전환사채는 주가가 평균 전환가를 넘으면 주식이 된다. 넘는 시나리오에서는
-    # 원금을 부채에서 빼고 주식수를 늘려 다시 푼다.
-    conv_price = principal / conv_shares if conv_shares else float("inf")
-    dilute = per_share > conv_price
-    if dilute:
-        equity = enterprise - (net_debt - principal)
-        shares += conv_shares
-        per_share = equity / shares
+    converted, shares, equity, per_share = solve_conversion(
+        enterprise, net_debt, base_shares)
 
     return Result(s, ebitda, net_debt, enterprise, equity, shares, per_share,
-                  dilute, floor_bound)
+                  bool(converted), floor_bound, converted)
 
 
 def discount(value: float) -> float:
@@ -205,7 +240,7 @@ def implied_downside(results: list[Result], price: float) -> float:
 
 
 def per_share_curve(arrs, multiple, base: Scenario, net_debt_now, shares_now,
-                    price, converts, assets_now=0.0, recovery=ASSET_RECOVERY):
+                    price, assets_now=0.0, recovery=ASSET_RECOVERY):
     out = []
     for arr in arrs:
         # 곡선 위에서는 CAPEX가 ARR과 같이 움직인다. 자본집약도(ARR 1달러당
@@ -214,12 +249,12 @@ def per_share_curve(arrs, multiple, base: Scenario, net_debt_now, shares_now,
         s = Scenario(base.name, arr, base.margin, multiple, capex,
                      base.prepay_share, base.equity_raise, base.prob,
                      base.color, "")
-        out.append(evaluate(s, net_debt_now, shares_now, price, converts,
+        out.append(evaluate(s, net_debt_now, shares_now, price,
                             assets_now, recovery).per_share)
     return out
 
 
-def draw(results, price, price_date, net_debt_now, shares_now, converts,
+def draw(results, price, price_date, net_debt_now, shares_now,
          multiples, out_path, assets_now=0.0, recovery=ASSET_RECOVERY):
     fig, (top, bottom) = idata.figure([1.0, 1.05], height=9.0)
 
@@ -277,7 +312,7 @@ def draw(results, price, price_date, net_debt_now, shares_now, converts,
     arrs = [x * 1e8 for x in range(10, 71)]
     xs_b = [a / B for a in arrs]
     curves = {m: per_share_curve(arrs, m, base, net_debt_now, shares_now,
-                                 price, converts, assets_now, recovery)
+                                 price, assets_now, recovery)
               for m in multiples}
     lo, mid, hi = (curves[m] for m in sorted(curves))
 
@@ -298,7 +333,7 @@ def draw(results, price, price_date, net_debt_now, shares_now, converts,
     bound = [evaluate(Scenario(base.name, a, base.margin, sorted(multiples)[1],
                                base.capex * a / base.arr, base.prepay_share,
                                base.equity_raise, base.prob, base.color, ""),
-                      net_debt_now, shares_now, price, converts,
+                      net_debt_now, shares_now, price,
                       assets_now, recovery).floor_bound
              for a in arrs]
     if any(bound):
@@ -370,16 +405,25 @@ def main():
     dil = idata.dilution(args.refresh)
     _, debts = idata.debt_stack(args.refresh)
 
+    # 시리즈별 전환가는 disclosures.CONVERTS 에 있다. 합계가 자동으로 읽은
+    # 차입·반희석 주석과 맞는지 여기서 확인한다 — 어긋나면 손으로 옮긴 쪽이
+    # 낡은 것이므로 조용히 쓰면 안 된다.
     conv_principal = sum(d.principal for d in debts if d.kind == "전환사채")
     conv_shares = dil.get("Convertible notes", 0.0)
-    converts = (conv_principal, conv_shares)
+    warn = []
+    if abs(disc.conv_principal() / conv_principal - 1) > 0.02:
+        warn.append(f"원금 합계: disclosures ${disc.conv_principal()/B:,.2f}B "
+                    f"vs 차입 주석 ${conv_principal/B:,.2f}B")
+    if abs(disc.conv_shares() - conv_shares) > 1:
+        warn.append(f"희석 주식수: disclosures {disc.conv_shares():,.0f} "
+                    f"vs 반희석 주석 {conv_shares:,.0f}")
 
     assets_now = bs["ppe"]
-    results = [evaluate(s, bs["net_debt"], shares_now, price, converts,
+    results = [evaluate(s, bs["net_debt"], shares_now, price,
                         assets_now, args.recovery)
                for s in scenarios()]
     multiples = [float(x) for x in args.multiples.split(",")]
-    draw(results, price, price_date, bs["net_debt"], shares_now, converts,
+    draw(results, price, price_date, bs["net_debt"], shares_now,
          multiples, args.out, assets_now, args.recovery)
 
     cap = price * shares_now
@@ -394,11 +438,16 @@ def main():
     print(f"  EV / 목표 ARR     {ev/disc.ARR_TARGET.value:,.1f}x")
     print(f"  EV / 수주잔고     {ev/idata.backlog(args.refresh).total:,.2f}x")
 
-    print(f"\n전환사채")
-    print(f"  원금              ${conv_principal/B:,.2f}B")
-    print(f"  희석 주식수       {conv_shares/1e6:,.1f}M")
-    print(f"  평균 전환가       ${conv_principal/conv_shares:,.2f}"
-          f"  (현재 주가의 {conv_principal/conv_shares/price:,.1f}배)")
+    print(f"\n전환사채 — 시리즈별 (합계 ${disc.conv_principal()/B:,.2f}B, "
+          f"희석 {disc.conv_shares()/1e6:,.1f}M주)")
+    for c in sorted(disc.CONVERTS, key=lambda c: c.conv_price):
+        print(f"  {c.name:20} ${c.principal/1e6:6,.0f}M  전환가 "
+              f"${c.conv_price:7,.2f}  현재가의 {c.conv_price/price:4,.1f}배  "
+              f"{'내가격' if price > c.conv_price else '외가격'}")
+    print(f"  가중평균 전환가 ${disc.conv_avg_price():,.2f} — "
+          "이 모델은 이 숫자를 쓰지 않는다 (converts.py 참고)")
+    for w in warn:
+        print(f"  [경고] {w}")
 
     print(f"\n시나리오 (현금 영업비용 목표 구간 ${OPEX_AT_TARGET/B:,.2f}B/년, "
           f"자산 회수율 {args.recovery*100:,.0f}% 가정)")
@@ -418,7 +467,8 @@ def main():
               f"− 순차입 ${r.net_debt/B:,.1f}B = 자기자본 ${r.equity/B:,.1f}B")
         print(f"    주식수 {r.shares/1e6:,.0f}M → 주당 ${r.per_share:,.2f} "
               f"({r.per_share/price - 1:+.0%})"
-              + ("  [전환사채 전환 반영]" if r.converts_dilute else ""))
+              + ("  [전환: " + ", ".join(c.name for c in r.converted) + "]"
+                 if r.converted else ""))
 
     band = sorted(max(r.per_share, 0) for r in results)
     fair = fair_value(results)

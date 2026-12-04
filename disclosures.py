@@ -17,6 +17,9 @@ iren_data.py 는 전부 API에서 가져온다. 그런데 이 사업을 재는 �
   10Q-Q1FY27  2026-11-05 10-Q, 2026년 9월 30일 분기
               (accession 0001878848-26-000066)
   10K-FY26    2026-08-27 FY2026 10-K (accession 0001878848-26-000052)
+  DEF14A-26   2026-10-13 2026 AGM 위임장 (accession 0001140361-26-039451)
+  8K-AGM26    2026-12-01 8-K Item 5.07, 2026-11-24 AGM 투표 결과
+              (accession 0001140361-26-046374)
 """
 
 from __future__ import annotations
@@ -132,6 +135,95 @@ MINING_IMPAIRMENT_FY26 = Figure(638.8e6, "USD", "10K-FY26",
 CUSTOMER_COUNT = Figure(15, "개", "PR-Q1FY27",
                         "NVIDIA, Microsoft 외 13개사와 계약")
 
+# ---------------------------------------------- 전환사채와 희석방지 장치
+
+# 차입 $10.2B 중 $6.7B 이 전환사채다. 그런데 "전환사채 $6.7B, 희석 1.27억주"
+# 로 묶어 놓으면 평균 전환가 $53 이 나오고, 거기서 "주가가 $53 을 넘으면
+# 희석된다"는 하나의 문턱이 생긴다. 그게 틀렸다.
+#
+# 여섯 시리즈의 전환가가 $13.64 부터 $85.63 까지 흩어져 있다. 2025년 하반기
+# 주가 급등 구간에 발행한 네 시리즈는 전환가가 현재가의 3~5배이고, 이들이
+# 원금의 93%다. 평균 하나로 뭉개면 "전부 전환" 아니면 "전부 부채" 두 가지
+# 결말만 남는데, 실제로는 시리즈별로 따로 갈린다.
+#
+# 각 시리즈에는 캡드콜(IREN이 사 둔 콜옵션)이 붙어 있어 전환 시 희석을
+# 일부 되돌린다. 캡드콜 행사가는 그 시리즈의 전환가와 같고, 상한까지만
+# 보호한다. 2026-11-24 AGM에서 주주가 승인해 이제 현금 대신 주식으로
+# 받을 수 있다 — 그 승인이 희석에 실제로 의미를 갖는 지점이다.
+
+@dataclass(frozen=True)
+class Convert:
+    """전환사채 한 시리즈와 거기 붙은 캡드콜."""
+    name: str           # 표기용
+    coupon: float       # 표면금리
+    maturity: date
+    issued: date
+    principal: float    # 2026-09-30 기준 잔액 [10Q-Q1FY27]
+    shares: float       # 전환 시 발행 주식수 [DEF14A-26]
+    conv_price: float   # 전환가 = 캡드콜 행사가 [DEF14A-26]
+    cap_price: float    # 캡드콜 상한 [DEF14A-26]
+    call_shares: float  # 캡드콜 명목 주식수 [DEF14A-26]
+    call_expiry: str    # 캡드콜 자동행사 시점
+    note: str = ""
+
+
+# 원금은 10-Q 차입 주석, 나머지는 위임장 Proposal 3 본문이다. 전환가 x 기초
+# 주식수가 원금과 0.2% 안에서 맞는다 — check()가 매번 확인한다.
+CONVERTS = [
+    Convert("3.50% / 2029", 0.0350, date(2029, 12, 1), date(2025, 6, 10),
+            233e6, 17_114_392, 13.6370, 20.9800, 26_243_572,
+            "2029년 11~12월",
+            "원금 대부분이 이미 전환·재매입으로 빠졌다. 캡드콜 명목이 "
+            "남은 기초주식보다 큰 것도 그 때문이다"),
+    Convert("3.25% / 2030", 0.0325, date(2030, 6, 15), date(2024, 12, 3),
+            212e6, 12_630_725, 16.8090, 25.8600, 26_176_436,
+            "2030년 5~6월",
+            "최초 전환사채. 역시 원금 대부분이 빠졌다"),
+    Convert("0.00% / 2031", 0.0000, date(2031, 6, 1), date(2025, 10, 1),
+            1_000e6, 11_678_400, 85.6282, 120.1800, 11_678_400,
+            "2031년 5~6월",
+            "무이자. 주가가 가장 높았던 구간에 발행해 전환가도 가장 높다"),
+    Convert("0.25% / 2032", 0.0025, date(2032, 6, 1), date(2025, 12, 1),
+            1_150e6, 22_373_595, 51.3999, 82.2400, 22_373_595,
+            "2032년 4~5월"),
+    Convert("1.00% / 2033 (6월)", 0.0100, date(2033, 6, 1), date(2025, 12, 1),
+            1_150e6, 22_373_595, 51.3999, 82.2400, 22_373_595,
+            "2033년 4~5월",
+            "같은 날 발행한 0.25%/2032 와 전환가가 같고 만기만 1년 길다"),
+    Convert("1.00% / 2033 (12월)", 0.0100, date(2033, 12, 1), date(2026, 5, 1),
+            3_000e6, 41_054_400, 73.0738, 110.3000, 41_054_400,
+            "2033년 10~11월",
+            "가장 큰 시리즈. 원금의 44% 가 여기 있다"),
+]
+CONVERTS_SRC = "10Q-Q1FY27 (원금) · DEF14A-26 Proposal 3 (전환가·상한·주식수)"
+
+# 선불선도 — 전환사채 발행 때 투자자 헤지를 돕기 위해 Citi 와 체결했고,
+# 매입대금은 전액 선불이 끝났다. 2030년 정산 때 현금이 아니라 주식으로
+# 받을 수 있게 된 것이 AGM 승인의 내용이다.
+PREPAID_FORWARD = [
+    ("3.25% / 2030 과 함께", date(2024, 12, 3), 5_701_203),
+    ("3.50% / 2029 과 함께", date(2025, 6, 10), 8_817_900),
+]
+PREPAID_FORWARD_SRC = "DEF14A-26 Proposal 2"
+PREPAID_FORWARD_SETTLE = "2030년 (Citi 선택으로 조기 정산 가능)"
+
+# 2026 AGM. 호주 회사법 257D조는 특정 주주로부터의 선택적 자사주 취득에
+# 주주 승인을 요구하고, 그 승인은 12개월만 유효하다. 2025 AGM 에서도 같은
+# 결의를 받았고 만료돼 다시 물은 것이다 — 매년 돌아오는 절차다.
+AGM_DATE = date(2026, 11, 24)
+AGM_FILED = date(2026, 12, 1)
+AGM_SRC = "8K-AGM26"
+# (찬성, 반대, 기권) · 특별결의로 찬성 75% 필요 · 상대 은행은 투표 불가
+AGM_VOTES = {
+    "선불선도 (Proposal 2)": (293_779_457, 305_120, 76_335),
+    "캡드콜 (Proposal 3)": (289_018_510, 4_509_003, 94_174),
+}
+AGM_BROKER_NONVOTES = 110_749_263
+BUYBACK_CAP_FORWARD = 14_519_103    # 결의안 상한, Citi 로부터
+BUYBACK_CAP_CALLS = 149_899_998     # 결의안 상한, 11개 은행으로부터
+SHARES_AT_PROXY = 398_564_854       # 2026-09-18 기준 [DEF14A-26]
+
+
 # ----------------------------------------------------------------- 사이트
 
 # 용량은 FY2026 10-K Item 2 Properties 표 그대로다. **gross MW**, 즉 사이트의
@@ -210,6 +302,65 @@ def capacity_by_stage() -> dict[str, float]:
     return out
 
 
+def conv_principal() -> float:
+    """전환사채 원금 합계."""
+    return sum(c.principal for c in CONVERTS)
+
+
+def conv_shares() -> float:
+    """전환 시 발행될 주식수 합계."""
+    return sum(c.shares for c in CONVERTS)
+
+
+def conv_avg_price() -> float:
+    """가중평균 전환가. 이 저장소가 쓰지 않으려는 숫자다 — 비교용으로만 둔다."""
+    return conv_principal() / conv_shares()
+
+
+def capped_call_shares(c: Convert, price: float) -> float:
+    """현재가에서 캡드콜 순액결제로 받게 될 주식수.
+
+    캡드콜은 순액결제다. 받는 가치는 명목주식수 x (min(주가, 상한) − 행사가)
+    이고, 그걸 주가로 나누면 주식수가 된다. 외가격이면 0이다.
+    """
+    if price <= 0:
+        return 0.0
+    payoff = max(0.0, min(price, c.cap_price) - c.conv_price)
+    return c.call_shares * payoff / price
+
+
+def net_new_shares(c: Convert, price: float) -> float:
+    """그 시리즈가 전환될 때 늘어나는 순 주식수 — 캡드콜 상계 후.
+
+    상계는 그 시리즈의 기초주식수를 넘지 않게 자른다. 2029·2030 시리즈는
+    원금이 재매입으로 줄었는데 캡드콜은 그만큼 해지되지 않아 명목이 기초
+    주식보다 크다. 액면대로 쓰면 전환이 주식수를 줄이는 결과가 나오므로
+    보수적으로 자른다.
+    """
+    return max(0.0, c.shares - min(capped_call_shares(c, price), c.shares))
+
+
+def moneyness(price: float) -> list[tuple[Convert, bool, float]]:
+    """(시리즈, 내가격 여부, 현재가 대비 전환가 배수)."""
+    return [(c, price > c.conv_price, c.conv_price / price if price else 0.0)
+            for c in CONVERTS]
+
+
+def prepaid_forward_shares() -> float:
+    return sum(n for _, _, n in PREPAID_FORWARD)
+
+
+def buyback_cap() -> float:
+    """AGM 결의안이 허용한 자사주 취득 상한 — 법적 천장이고 예상치가 아니다."""
+    return BUYBACK_CAP_FORWARD + BUYBACK_CAP_CALLS
+
+
+def deliverable_shares(price: float) -> tuple[float, float]:
+    """현재가에서 실제로 돌아올 주식 (캡드콜 순액결제, 선불선도)."""
+    return (sum(capped_call_shares(c, price) for c in CONVERTS),
+            prepaid_forward_shares())
+
+
 def check() -> list[str]:
     """공시 수치끼리 어긋나는 데가 없는지 본다. 손으로 옮긴 값이라 필요하다."""
     problems = []
@@ -218,6 +369,19 @@ def check() -> list[str]:
         problems.append(f"$4B ARR / 300MW = MW당 ${implied:.1f}M — 계약 단가 범위를 벗어난다")
     if FUNDING_COMMITTED.value + FUNDING_TARGET.value != CAPEX_REMAINING_FY27.value:
         problems.append("확보 + 목표 조달액이 남은 CAPEX와 맞지 않는다")
+    # 전환가 x 기초주식수 = 원금. 둘을 다른 공시에서 옮겨 적었으니 매번 맞춰 본다
+    for c in CONVERTS:
+        implied = c.conv_price * c.shares
+        if abs(implied / c.principal - 1) > 0.01:
+            problems.append(
+                f"{c.name}: 전환가 x 주식수 = ${implied/1e6:,.0f}M 인데 "
+                f"원금은 ${c.principal/1e6:,.0f}M 이다")
+    if abs(conv_shares() - 127_225_107) > 1:
+        problems.append(
+            f"전환 주식수 합계 {conv_shares():,.0f} 가 10-Q 반희석 주석의 "
+            "127,225,107 과 다르다")
+    if BUYBACK_CAP_CALLS > sum(c.call_shares for c in CONVERTS):
+        problems.append("캡드콜 결의안 상한이 명목 주식수 합계보다 크다")
     return problems
 
 

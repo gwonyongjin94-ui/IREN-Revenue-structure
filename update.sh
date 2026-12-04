@@ -27,12 +27,13 @@ run mining.py
 run backlog.py
 run arr_model.py
 run funding.py
+run converts.py
 run peers.py
 run valuation.py
 run snapshot.py
 
 mkdir -p assets
-for f in progress segments sites scale gpu power mining backlog arr_model funding peers valuation; do
+for f in progress segments sites scale gpu power mining backlog arr_model funding converts peers valuation; do
   [ -f "output/$f.png" ] && cp "output/$f.png" "assets/$f.png"
 done
 

@@ -55,6 +55,11 @@ CHARTS = [
     ("funding.png", "자금 — $15B 중 $6B 이 열려 있다",
      "차입 $10B 중 3분의 2가 전환사채다. 주가가 전환가에서 멀어지면 "
      "그냥 빚으로 남는다."),
+    ("converts.png", "전환사채 $6.7B — 평균 전환가로 뭉개면 안 되는 것",
+     "여섯 시리즈의 전환가가 $13.64 부터 $85.63 까지 흩어져 있고, 원금의 93%는 "
+     "전환가가 현재가의 3배 이상이다. 희석 위험이 아니라 만기에 현금으로 갚아야 "
+     "하는 빚이다. 2026 AGM이 승인한 자사주 취득 상한 1억 6,442만주도 법적 "
+     "천장이지, 현재가에서 실제로 돌아올 주식은 그 9분의 1이다."),
     ("peers.png", "경쟁사 비교",
      "IREN은 매출 배수도 레버리지도 가운데다. 배수가 낮은 회사들은 대개 "
      "순차입이 거의 없어서, 액면 그대로 줄 세우면 안 된다."),
@@ -138,16 +143,15 @@ def build(repo: str, refresh: bool = False) -> str:
     dil = idata.dilution(refresh)
     _, debts = idata.debt_stack(refresh)
 
-    converts = (sum(d.principal for d in debts if d.kind == "전환사채"),
-                dil.get("Convertible notes", 0.0))
-    results = [val.evaluate(s, bs["net_debt"], shares, price, converts,
-                                bs["ppe"])
+    results = [val.evaluate(s, bs["net_debt"], shares, price, bs["ppe"])
                for s in val.scenarios()]
     band = sorted(max(r.per_share, 0) for r in results)
     fair = val.fair_value(results)
 
     q = revenue[-1]
     ev = price * shares + bs["net_debt"]
+    # 전환가가 현재가 사정권(1.5배) 밖이라 만기에 현금으로 갚아야 하는 원금
+    far = sum(c.principal for c in disc.CONVERTS if c.conv_price > price * 1.5)
     cards = "".join([
         card("주가", f"${price:,.2f}", str(price_date)),
         card("시가총액", f"${price*shares/B:,.2f}B", f"{shares/M:,.0f}M주"),
@@ -161,6 +165,8 @@ def build(repo: str, refresh: bool = False) -> str:
              "목표 달성을 전제한 값"),
         card("남은 CAPEX", f"${disc.CAPEX_REMAINING_FY27.value/B:,.0f}B",
              f"미확보 ${disc.FUNDING_TARGET.value/B:,.0f}B"),
+        card("전환사채 현금상환", f"${far/B:,.1f}B",
+             f"원금의 {far/disc.conv_principal()*100:,.0f}% · 전환가가 현재가의 3배 이상"),
         card("적정가격", f"${fair:,.2f}",
              f"현재가 대비 {fair/price - 1:+.0%} · 범위 "
              f"${band[0]:,.0f}~${band[-1]:,.0f}"),
